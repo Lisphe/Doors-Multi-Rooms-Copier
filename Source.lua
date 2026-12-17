@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local ServerStorage = game:GetService("ServerStorage")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
 
@@ -13,11 +14,23 @@ if not currentRooms then
 	return
 end
 
-local DELAY_TIME = 1
+local CUSTOM_NAME = "LuaRoomExporter"
+local Copied_Rooms = 0
+local LOGGER_SCRIPT_NAME = "CopiedRoomsLogger"
+
 local isRunning = false
 local isProcessing = false
+local isPlacing = false
 local isMinimized = false
+local keepPropsEnabled = false -- Toggle state for keeping props inside rooms
 local currentVersion = "v1"
+local targetParentService = ServerStorage -- Default storage target
+
+local TARGET_CONTAINERS = {
+	"Rooms",
+	"Siderooms",
+	"RiftRooms",
+}
 
 local FOLDER_MAP = {
 	["A"] = "Archives",
@@ -31,6 +44,7 @@ local FOLDER_MAP = {
 	["S"] = "Stairwell",
 	["E"] = "Estate",
 	["V"] = "Vault",
+	["RIFT"] = "RiftRooms",
 }
 
 local allowedCategories = {
@@ -45,10 +59,27 @@ local allowedCategories = {
 	["S"] = true,
 	["E"] = true,
 	["V"] = true,
+	["RIFT"] = true,
 }
 
 ----------------------------------------------------
--- UI CREATION (Optimized: No Export Boxes)
+-- GAME LOGGER SCRIPT HELPER
+----------------------------------------------------
+local function updateGameLogger()
+	local loggerScript = game:FindFirstChild(LOGGER_SCRIPT_NAME)
+	if not loggerScript or not loggerScript:IsA("Script") then
+		loggerScript = Instance.new("Script")
+		loggerScript.Name = LOGGER_SCRIPT_NAME
+	end
+	loggerScript.Disabled = true
+	loggerScript.Source = string.format('print("%s Copied %d")', CUSTOM_NAME, Copied_Rooms)
+	loggerScript.Parent = game
+end
+
+updateGameLogger()
+
+----------------------------------------------------
+-- UI CREATION
 ----------------------------------------------------
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "LuaRoomExporterGui"
@@ -57,8 +88,8 @@ screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
 local frame = Instance.new("Frame")
 frame.Name = "MainFrame"
-frame.Size = UDim2.new(0, 240, 0, 500)
-frame.Position = UDim2.new(0, 20, 0.5, -250)
+frame.Size = UDim2.new(0, 240, 0, 700)
+frame.Position = UDim2.new(0, 20, 0.5, -350)
 frame.BackgroundColor3 = Color3.fromRGB(35, 35, 40)
 frame.BorderSizePixel = 0
 frame.Parent = screenGui
@@ -108,7 +139,7 @@ contentContainer.Size = UDim2.new(1, 0, 1, -35)
 contentContainer.Position = UDim2.new(0, 0, 0, 35)
 contentContainer.BackgroundTransparency = 1
 contentContainer.BorderSizePixel = 0
-contentContainer.CanvasSize = UDim2.new(0, 0, 0, 480)
+contentContainer.CanvasSize = UDim2.new(0, 0, 0, 680)
 contentContainer.ScrollBarThickness = 4
 contentContainer.Parent = frame
 
@@ -157,6 +188,65 @@ versionInput.FocusLost:Connect(function()
 	end
 end)
 
+-- Target Parent Service Selector Button
+local targetBtn = Instance.new("TextButton")
+targetBtn.Name = "TargetBtn"
+targetBtn.Size = UDim2.new(0.9, 0, 0, 32)
+targetBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 140)
+targetBtn.Text = "Target: ServerStorage"
+targetBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+targetBtn.Font = Enum.Font.SourceSansBold
+targetBtn.TextSize = 13
+targetBtn.LayoutOrder = 2
+targetBtn.Parent = contentContainer
+
+local targetCorner = Instance.new("UICorner")
+targetCorner.CornerRadius = UDim.new(0, 5)
+targetCorner.Parent = targetBtn
+
+targetBtn.MouseButton1Click:Connect(function()
+	if targetParentService == ServerStorage then
+		targetParentService = ReplicatedStorage
+		targetBtn.Text = "Target: ReplicatedStorage"
+		targetBtn.BackgroundColor3 = Color3.fromRGB(80, 140, 80)
+	elseif targetParentService == ReplicatedStorage then
+		targetParentService = Workspace
+		targetBtn.Text = "Target: Workspace"
+		targetBtn.BackgroundColor3 = Color3.fromRGB(140, 80, 80)
+	else
+		targetParentService = ServerStorage
+		targetBtn.Text = "Target: ServerStorage"
+		targetBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 140)
+	end
+end)
+
+-- Keep Props Toggle Button
+local keepPropsBtn = Instance.new("TextButton")
+keepPropsBtn.Name = "KeepPropsBtn"
+keepPropsBtn.Size = UDim2.new(0.9, 0, 0, 32)
+keepPropsBtn.BackgroundColor3 = Color3.fromRGB(178, 34, 34)
+keepPropsBtn.Text = "Keep Props: OFF"
+keepPropsBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+keepPropsBtn.Font = Enum.Font.SourceSansBold
+keepPropsBtn.TextSize = 13
+keepPropsBtn.LayoutOrder = 3
+keepPropsBtn.Parent = contentContainer
+
+local keepPropsCorner = Instance.new("UICorner")
+keepPropsCorner.CornerRadius = UDim.new(0, 5)
+keepPropsCorner.Parent = keepPropsBtn
+
+keepPropsBtn.MouseButton1Click:Connect(function()
+	keepPropsEnabled = not keepPropsEnabled
+	if keepPropsEnabled then
+		keepPropsBtn.BackgroundColor3 = Color3.fromRGB(46, 139, 87)
+		keepPropsBtn.Text = "Keep Props: ON"
+	else
+		keepPropsBtn.BackgroundColor3 = Color3.fromRGB(178, 34, 34)
+		keepPropsBtn.Text = "Keep Props: OFF"
+	end
+end)
+
 -- Main Start / Stop Button
 local startBtn = Instance.new("TextButton")
 startBtn.Name = "StartBtn"
@@ -166,12 +256,28 @@ startBtn.Text = "START COPYING"
 startBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 startBtn.Font = Enum.Font.SourceSansBold
 startBtn.TextSize = 15
-startBtn.LayoutOrder = 2
+startBtn.LayoutOrder = 4
 startBtn.Parent = contentContainer
 
 local startCorner = Instance.new("UICorner")
 startCorner.CornerRadius = UDim.new(0, 6)
 startCorner.Parent = startBtn
+
+-- Auto Prop Placement Button (Uses Active Target Service)
+local autoPlaceBtn = Instance.new("TextButton")
+autoPlaceBtn.Name = "AutoPlaceBtn"
+autoPlaceBtn.Size = UDim2.new(0.9, 0, 0, 32)
+autoPlaceBtn.BackgroundColor3 = Color3.fromRGB(55, 115, 145)
+autoPlaceBtn.Text = "AUTO PLACE PROPS"
+autoPlaceBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+autoPlaceBtn.Font = Enum.Font.SourceSansBold
+autoPlaceBtn.TextSize = 13
+autoPlaceBtn.LayoutOrder = 5
+autoPlaceBtn.Parent = contentContainer
+
+local autoPlaceCorner = Instance.new("UICorner")
+autoPlaceCorner.CornerRadius = UDim.new(0, 5)
+autoPlaceCorner.Parent = autoPlaceBtn
 
 -- Category Buttons List
 local categories = {
@@ -186,6 +292,7 @@ local categories = {
 	{Key = "S", Name = "Stairwell"},
 	{Key = "E", Name = "Estate"},
 	{Key = "V", Name = "Vault"},
+	{Key = "RIFT", Name = "RiftRooms"},
 }
 
 for order, cat in ipairs(categories) do
@@ -197,7 +304,7 @@ for order, cat in ipairs(categories) do
 	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	btn.Font = Enum.Font.SourceSansSemibold
 	btn.TextSize = 13
-	btn.LayoutOrder = order + 2
+	btn.LayoutOrder = order + 5
 	btn.Parent = contentContainer
 
 	btn.MouseButton1Click:Connect(function()
@@ -222,7 +329,7 @@ topBar.InputBegan:Connect(function(input)
 		dragging = true
 		dragStart = input.Position
 		startPos = frame.Position
-		
+
 		input.Changed:Connect(function()
 			if input.UserInputState == Enum.UserInputState.End then
 				dragging = false
@@ -254,20 +361,20 @@ minimizeBtn.MouseButton1Click:Connect(function()
 		minimizeBtn.Text = "+"
 	else
 		contentContainer.Visible = true
-		frame.Size = UDim2.new(0, 240, 0, 500)
+		frame.Size = UDim2.new(0, 240, 0, 700)
 		minimizeBtn.Text = "-"
 	end
 end)
 
 ----------------------------------------------------
--- ROOM, PROP & SIDEROOM CLONING LOGIC WITH ANTI-DUPLICATION
+-- ROOM CLONING LOGIC
 ----------------------------------------------------
 local function getDestinationFolders(categoryName, versionName)
-	local mainFolder = ServerStorage:FindFirstChild(categoryName)
+	local mainFolder = targetParentService:FindFirstChild(categoryName)
 	if not mainFolder then
 		mainFolder = Instance.new("Folder")
 		mainFolder.Name = categoryName
-		mainFolder.Parent = ServerStorage
+		mainFolder.Parent = targetParentService
 	end
 
 	local versionFolder = mainFolder:FindFirstChild(versionName)
@@ -284,11 +391,14 @@ local function getDestinationFolders(categoryName, versionName)
 		roomsFolder.Parent = versionFolder
 	end
 
-	local propsFolder = versionFolder:FindFirstChild("Props")
-	if not propsFolder then
-		propsFolder = Instance.new("Folder")
-		propsFolder.Name = "Props"
-		propsFolder.Parent = versionFolder
+	local propsFolder
+	if not keepPropsEnabled then
+		propsFolder = versionFolder:FindFirstChild("Props")
+		if not propsFolder then
+			propsFolder = Instance.new("Folder")
+			propsFolder.Name = "Props"
+			propsFolder.Parent = versionFolder
+		end
 	end
 
 	local sideroomsFolder = versionFolder:FindFirstChild("Siderooms")
@@ -298,7 +408,14 @@ local function getDestinationFolders(categoryName, versionName)
 		sideroomsFolder.Parent = versionFolder
 	end
 
-	return roomsFolder, propsFolder, sideroomsFolder
+	local riftRoomsFolder = versionFolder:FindFirstChild("RiftRooms")
+	if not riftRoomsFolder then
+		riftRoomsFolder = Instance.new("Folder")
+		riftRoomsFolder.Name = "RiftRooms"
+		riftRoomsFolder.Parent = versionFolder
+	end
+
+	return roomsFolder, propsFolder, sideroomsFolder, riftRoomsFolder
 end
 
 local function copyPropertiesDeep(original, clone)
@@ -315,74 +432,201 @@ local function copyPropertiesDeep(original, clone)
 	end
 end
 
-local function isRoomLoaded(room)
-	local timeout = 5
-	local startTime = os.clock()
-	while #room:GetChildren() == 0 and (os.clock() - startTime) < timeout do
-		task.wait(0.1)
+local function renameNumericBaseParts(targetModel)
+	for _, desc in ipairs(targetModel:GetDescendants()) do
+		if desc:IsA("BasePart") and string.match(desc.Name, "^%d+$") then
+			desc.Name = "Base"
+		end
 	end
-	task.wait(0.5)
+end
+
+local function isRoomLoaded(room)
+	local timeout = 10
+	local startTime = os.clock()
+
+	while #room:GetChildren() == 0 and (os.clock() - startTime) < timeout do
+		task.wait(0.2)
+	end
+
+	local lastCount = #room:GetDescendants()
+	local stableChecks = 0
+
+	while (os.clock() - startTime) < timeout do
+		task.wait(0.3)
+		local currentCount = #room:GetDescendants()
+		if currentCount == lastCount then
+			stableChecks += 1
+			if stableChecks >= 3 then
+				return true
+			end
+		else
+			lastCount = currentCount
+			stableChecks = 0
+		end
+	end
+
 	return #room:GetChildren() > 0
+end
+
+local function getTargetCFrame(item)
+	if item:IsA("Model") then
+		local success, cf = pcall(function()
+			return item:GetPivot()
+		end)
+		if success and cf then
+			return cf
+		end
+	elseif item:IsA("BasePart") then
+		return item.CFrame
+	end
+	local firstPart = item:FindFirstChildWhichIsA("BasePart", true)
+	if firstPart then
+		return firstPart.CFrame
+	end
+	return CFrame.new()
 end
 
 local function processRoom(room)
 	if not isRunning then return end
 
 	local rawName = room:GetAttribute("RawName")
+	if not rawName or typeof(rawName) ~= "string" or #rawName == 0 then
+		rawName = room:GetAttribute("OriginalName")
+	end
+
 	if not rawName or typeof(rawName) ~= "string" or #rawName == 0 then return end
 
-	local firstLetter = string.sub(rawName, 1, 1):upper()
-	local targetFolderName = FOLDER_MAP[firstLetter]
+	local targetFolderName
+	local categoryKey
 
-	if not targetFolderName or not allowedCategories[firstLetter] then return end
-
-	local roomsFolder, propsFolder, sideroomsFolder = getDestinationFolders(targetFolderName, currentVersion)
-	
-	-- Anti-Duplication Check for Props inside Assets
-	local assetsFolder = room:FindFirstChild("Assets")
-	if assetsFolder then
-		for _, propChild in ipairs(assetsFolder:GetChildren()) do
-			if not propsFolder:FindFirstChild(propChild.Name) then
-				propChild:Clone().Parent = propsFolder
-			end
-		end
+	if string.find(rawName, "RiftRoom") then
+		targetFolderName = FOLDER_MAP["RIFT"]
+		categoryKey = "RIFT"
+	else
+		local firstLetter = string.sub(rawName, 1, 1):upper()
+		targetFolderName = FOLDER_MAP[firstLetter]
+		categoryKey = firstLetter
 	end
 
-	-- Extract and route Siderooms (models/parts containing "Sideroom" in their name)
-	for _, child in ipairs(room:GetDescendants()) do
-		if (child:IsA("Model") or child:IsA("BasePart")) and string.match(child.Name, "Sideroom") then
-			if not sideroomsFolder:FindFirstChild(child.Name) then
-				local sideClone = child:Clone()
-				sideClone.Parent = sideroomsFolder
-			end
-		end
-	end
+	if not targetFolderName or not allowedCategories[categoryKey] then return end
 
-	-- Anti-Duplication Check for Rooms
-	local existingRoom = roomsFolder:FindFirstChild(rawName)
-	if existingRoom then
+	local roomsFolder, propsFolder, sideroomsFolder, riftRoomsFolder = getDestinationFolders(targetFolderName, currentVersion)
+
+	-- Strict anti-duplication check
+	if roomsFolder:FindFirstChild(rawName) then
 		return
 	end
 
 	if not isRoomLoaded(room) then return end
 
-	local newInstance = Instance.new("Model")
-	newInstance.Name = rawName
+	if roomsFolder:FindFirstChild(rawName) then
+		return
+	end
 
-	-- Clone general room parts/children (excluding Assets)
-	for _, child in ipairs(room:GetChildren()) do
-		if child.Name ~= "Assets" then
-			child:Clone().Parent = newInstance
+	local function populateProps(pFolder, assetsFolder, roomInstance)
+		local function handleProp(propChild)
+			if not propChild:IsA("Model") and not propChild:IsA("BasePart") then return end
+
+			local originalCFrame = getTargetCFrame(propChild)
+
+			if not pFolder:FindFirstChild(propChild.Name) then
+				propChild:Clone().Parent = pFolder
+			end
+
+			local placementPart = Instance.new("Part")
+			placementPart.Name = "PropPlacement"
+			placementPart.Size = Vector3.new(2, 2, 2)
+			placementPart.Anchored = true
+			placementPart.CanCollide = false
+			placementPart.Transparency = 0.5
+			placementPart.BrickColor = BrickColor.new("Bright orange")
+			placementPart.CFrame = originalCFrame
+
+			local propNameVal = Instance.new("StringValue")
+			propNameVal.Name = "PropName"
+			propNameVal.Value = propChild.Name
+			propNameVal.Parent = placementPart
+
+			local surfGui = Instance.new("SurfaceGui")
+			surfGui.Face = Enum.NormalId.Front
+			surfGui.Parent = placementPart
+
+			local textLabel = Instance.new("TextLabel")
+			textLabel.Size = UDim2.new(1, 0, 1, 0)
+			textLabel.BackgroundTransparency = 1
+			textLabel.Text = "Prop: " .. propChild.Name
+			textLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+			textLabel.TextScaled = true
+			textLabel.Font = Enum.Font.SourceSansBold
+			textLabel.Parent = surfGui
+
+			placementPart.Parent = roomInstance
+		end
+
+		for _, propChild in ipairs(assetsFolder:GetChildren()) do
+			if propChild:IsA("Folder") then
+				for _, subChild in ipairs(propChild:GetChildren()) do
+					handleProp(subChild)
+				end
+			else
+				handleProp(propChild)
+			end
 		end
 	end
 
+	local newInstance = Instance.new("Model")
+	newInstance.Name = rawName
+
+	for _, child in ipairs(room:GetChildren()) do
+		if keepPropsEnabled then
+			child:Clone().Parent = newInstance
+		else
+			if child.Name ~= "Assets" then
+				child:Clone().Parent = newInstance
+			end
+		end
+	end
+
+	local assetsFolder = room:FindFirstChild("Assets")
+	if assetsFolder and not keepPropsEnabled then
+		populateProps(propsFolder, assetsFolder, newInstance)
+	end
+
+	for _, child in ipairs(room:GetDescendants()) do
+		if (child:IsA("Model") or child:IsA("BasePart")) and string.match(child.Name, "Sideroom") then
+			if string.find(child.Name, "RiftRoom") then
+				if not riftRoomsFolder:FindFirstChild(child.Name) then
+					local sideClone = child:Clone()
+					sideClone.Parent = riftRoomsFolder
+				end
+			else
+				if not sideroomsFolder:FindFirstChild(child.Name) then
+					local sideClone = child:Clone()
+					sideClone.Parent = sideroomsFolder
+				end
+			end
+		end
+	end
+
+	local roomWeight = room:GetAttribute("Weight")
+	if roomWeight and (typeof(roomWeight) == "number" or tonumber(roomWeight)) then
+		local weightVal = Instance.new("NumberValue")
+		weightVal.Name = "Weight"
+		weightVal.Value = tonumber(roomWeight)
+		weightVal.Parent = newInstance
+	end
+
 	copyPropertiesDeep(room, newInstance)
+	renameNumericBaseParts(newInstance)
 
 	local currentPivot = room:IsA("Model") and room:GetPivot() or (room:IsA("BasePart") and room.CFrame or CFrame.new())
 	local snappedY = math.floor(currentPivot.Position.Y / 50 + 0.5) * 50
 	newInstance:PivotTo(CFrame.new(0, snappedY, 0) * (currentPivot - currentPivot.Position))
 
 	newInstance.Parent = roomsFolder
+
+	Copied_Rooms += 1
+	updateGameLogger()
 end
 
 local function checkAndCopyRooms()
@@ -391,11 +635,103 @@ local function checkAndCopyRooms()
 	for _, room in ipairs(currentRooms:GetChildren()) do
 		if not isRunning then break end
 		processRoom(room)
-		task.wait(DELAY_TIME)
 	end
 	isProcessing = false
 end
 
+----------------------------------------------------
+-- AUTO PROP PLACEMENT LOGIC (USES ACTIVE TARGET)
+----------------------------------------------------
+local function applyPivot(instance, targetCFrame)
+	if instance:IsA("Model") then
+		instance:PivotTo(targetCFrame)
+	elseif instance:IsA("BasePart") then
+		instance.CFrame = targetCFrame
+	else
+		local primaryPart = instance:FindFirstChildWhichIsA("BasePart", true)
+		if primaryPart then
+			primaryPart.CFrame = targetCFrame
+		end
+	end
+end
+
+local function placePropsInContainer(containerFolder, propsFolder)
+	if not containerFolder then return 0 end
+
+	local placedCount = 0
+
+	for _, roomOrItem in ipairs(containerFolder:GetChildren()) do
+		if roomOrItem:IsA("Model") or roomOrItem:IsA("Folder") then
+			for _, child in ipairs(roomOrItem:GetDescendants()) do
+				if child.Name == "PropPlacement" then
+					local propNameVal = child:FindFirstChild("PropName")
+					if propNameVal and propNameVal:IsA("StringValue") then
+						local propTemplate = propsFolder:FindFirstChild(propNameVal.Value)
+						if propTemplate then
+							local markerPivot = getTargetCFrame(child)
+							local spawnedProp = propTemplate:Clone()
+							spawnedProp.Parent = roomOrItem
+							applyPivot(spawnedProp, markerPivot)
+							child:Destroy()
+							placedCount += 1
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return placedCount
+end
+
+local function autoPlacePropsOnActiveTarget()
+	if isPlacing then return end
+	isPlacing = true
+	autoPlaceBtn.Text = "PLACING..."
+	autoPlaceBtn.BackgroundColor3 = Color3.fromRGB(160, 120, 40)
+
+	local totalPlaced = 0
+	local ok, err = pcall(function()
+		for _, catFolder in ipairs(targetParentService:GetChildren()) do
+			if catFolder:IsA("Folder") then
+				for _, verFolder in ipairs(catFolder:GetChildren()) do
+					if verFolder:IsA("Folder") then
+						local propsFolder = verFolder:FindFirstChild("Props")
+						if propsFolder then
+							for _, containerName in ipairs(TARGET_CONTAINERS) do
+								local containerFolder = verFolder:FindFirstChild(containerName)
+								totalPlaced += placePropsInContainer(containerFolder, propsFolder)
+							end
+						end
+					end
+				end
+			end
+		end
+	end)
+
+	isPlacing = false
+
+	if not ok then
+		warn("Auto Prop Placement failed on " .. targetParentService.Name .. ": " .. tostring(err))
+		autoPlaceBtn.Text = "ERROR (CHECK OUTPUT)"
+		autoPlaceBtn.BackgroundColor3 = Color3.fromRGB(178, 34, 34)
+	else
+		print(string.format("Auto Prop Placement complete on %s (%d placed).", targetParentService.Name, totalPlaced))
+		autoPlaceBtn.Text = string.format("PLACED: %d PROPS", totalPlaced)
+		autoPlaceBtn.BackgroundColor3 = Color3.fromRGB(46, 139, 87)
+	end
+
+	task.delay(2, function()
+		if autoPlaceBtn and autoPlaceBtn.Parent then
+			autoPlaceBtn.Text = "AUTO PLACE PROPS"
+			autoPlaceBtn.BackgroundColor3 = Color3.fromRGB(55, 115, 145)
+		end
+	end)
+end
+
+----------------------------------------------------
+-- BUTTON & EVENT CONNECTIONS
+----------------------------------------------------
 startBtn.MouseButton1Click:Connect(function()
 	isRunning = not isRunning
 	if isRunning then
@@ -408,9 +744,12 @@ startBtn.MouseButton1Click:Connect(function()
 	end
 end)
 
+autoPlaceBtn.MouseButton1Click:Connect(function()
+	task.spawn(autoPlacePropsOnActiveTarget)
+end)
+
 currentRooms.ChildAdded:Connect(function(child)
 	if isRunning then
-		task.wait(DELAY_TIME)
 		processRoom(child)
 	end
 end)
